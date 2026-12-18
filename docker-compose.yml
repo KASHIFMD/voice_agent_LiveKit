@@ -1,0 +1,135 @@
+services:
+  # Nginx Reverse Proxy (HTTPS)
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    container_name: voice_agent_nginx
+    # Host 80/443 are often used by system nginx; map alternate host ports.
+    ports:
+      - "8080:80"
+      - "8443:443"
+    volumes:
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - voice-agent-network
+    healthcheck:
+      # localhost may resolve to ::1 first; nginx listens on IPv4 only
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Frontend UI (React)
+  frontend:
+    build:
+      context: ./frontend-ui
+      dockerfile: Dockerfile
+      args:
+        REACT_APP_BACKEND_URL: http://localhost:8002
+    container_name: voice_agent_frontend
+    # Publish UI on host so http://localhost:3000 works (nginx is optional on 8080/8443)
+    ports:
+      - "3000:3000"
+    environment:
+      # Browser runs on host machine, so use localhost (ports are exposed)
+      # Backend URL: browser connects to localhost:8002 (exposed port)
+      - REACT_APP_BACKEND_URL=http://localhost:8002
+    depends_on:
+      - backend
+    networks:
+      - voice-agent-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Voice tuning page
+  tuning:
+    build:
+      context: ./frontend-ui/tuning
+      dockerfile: Dockerfile
+    container_name: voice_agent_tuning
+    ports:
+      - "3001:3001"
+    environment:
+      - BACKEND_URL=http://backend:8000
+    depends_on:
+      - backend
+    networks:
+      - voice-agent-network
+
+  # Backend (FastAPI)
+  backend:
+    build:
+      context: ./agent-backend
+      dockerfile: Dockerfile
+    container_name: voice_agent_backend
+    # Ports exposed for direct access (optional, nginx is primary)
+    ports:
+      - "8002:8000"
+    environment:
+      - SARVAM_API_KEY=${SARVAM_API_KEY}
+      - JWT_SECRET=${JWT_SECRET:-your-secret-key-change-in-production}
+      - DEBUG=False
+      - HOST=0.0.0.0
+      - PORT=8000
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret}
+      - LIVEKIT_PUBLIC_URL=${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}
+    volumes:
+      - ./agent-backend:/app
+    networks:
+      - voice-agent-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # LiveKit server. node_ip 127.0.0.1 lets a browser on this machine receive media.
+  # The worker shares this container's network so that same address is the server, not the worker itself.
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: voice_agent_livekit
+    command: --dev --bind 0.0.0.0 --node-ip 127.0.0.1
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7881:7881/udp"
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-devkey}: ${LIVEKIT_API_SECRET:-secret}"
+    networks:
+      - voice-agent-network
+
+  livekit-agent:
+    build:
+      context: ./livekit-agent
+      dockerfile: Dockerfile
+    container_name: voice_agent_livekit_agent
+    network_mode: "service:livekit"
+    depends_on:
+      - livekit
+      - backend
+    environment:
+      LIVEKIT_URL: ws://livekit:7880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
+      BACKEND_URL: http://backend:8000
+      SARVAM_API_KEY: ${SARVAM_API_KEY}
+    volumes:
+      - ./livekit-agent/agent.py:/app/agent.py:ro
+    command: >
+      sh -c "getent hosts livekit >/dev/null 2>&1 || echo '127.0.0.1 livekit' >> /etc/hosts;
+      exec python agent.py start"
+
+networks:
+  voice-agent-network:
+    driver: bridge
