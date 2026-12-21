@@ -110,18 +110,19 @@ Watch the backend while you click:
 docker logs -f voice_agent_backend
 ```
 
-You should see `POST /auth/signup` and `POST /auth/login` with status 200.
+You should see `POST /auth/signup` and `POST /auth/login` with status 200. A successful login also logs `Step 1. Sign in, still on the device successfully completed`.
 
 ## 5. Room token
 
-After login, the browser console is not required. Start is the test. The backend log should show `POST /livekit/token` with status 200, not 401.
+After login, the browser console is not required. Start is the test. The backend log should show `POST /livekit/token` with status 200, not 401, and `Step 2. Start creates the room successfully completed`.
 
 You can also mint a token by hand. Replace `TOKEN` with the `access_token` from login:
 
 ```bash
 curl -sS -X POST http://localhost:8002/livekit/token \
   -H "Authorization: Bearer TOKEN" \
-  -H "Content-Type: application/json"
+  -H "Content-Type: application/json" \
+  -d '{"mode":"voice"}'
 ```
 
 A good body has `url` (`ws://localhost:7880`), `token`, and `room` starting with `voice-`.
@@ -131,47 +132,64 @@ For the HTTPS page, send the request through nginx and keep the LAN host:
 ```bash
 curl -k -sS -X POST https://172.29.182.162:8443/livekit/token \
   -H "Authorization: Bearer TOKEN" \
-  -H "Content-Type: application/json"
+  -H "Content-Type: application/json" \
+  -d '{"mode":"voice"}'
 ```
 
 That body should have `url` set to `wss://172.29.182.162:8443`.
 
-## 6. Spoken turn
+## 6. Voice Bot turn
 
-On the voice page press Start.
+Leave Flow on **Voice Bot** and press Start.
 
 1. The browser asks for the microphone. Allow it.
 2. The orb moves to Listening.
 3. Say one short sentence, then pause.
-4. "Your message" fills with the transcript.
+4. **Your message** fills with the transcript.
 5. The orb moves through Thinking to Speaking.
-6. "Assistant says" shows the reply.
+6. **Assistant says** shows the reply.
 7. The speakers play that reply.
 
-Then press Stop. The orb returns to Ready to talk. `docker logs voice_agent_livekit_agent` should show a job for that room and no `Missing session metadata`. `docker logs voice_agent_backend` should show `POST /agent/respond` with status 200.
+Then press Stop. The orb returns to Ready to talk. `docker logs voice_agent_livekit_agent` should show a job for that room, `Step 3. The worker joins successfully completed`, `Step 4. User speech goes to Sarvam successfully completed`, and `Step 6. Speech comes back to the device successfully completed`. There should be no `Missing session metadata`. `docker logs voice_agent_backend` should show `POST /agent/respond` with status 200 and `Step 5. Reply text is written on the backend successfully completed`.
 
 If the room connects and nobody speaks back, the worker did not join or Sarvam rejected the audio. Check `SARVAM_API_KEY` on `livekit-agent` and the worker log for an HTTP error from Sarvam.
 
-## 7. Tuner
+## 7. Autosuggest turn
 
-Open http://localhost:3001. The form loads from `GET /tuning`.
+Choose **Autosuggest** and press Start. The Flow dropdown is locked while the call is connecting or listening.
+
+1. Allow the microphone.
+2. Say a search phrase, then pause.
+3. **Your message** fills with the transcript.
+4. **Search result** fills with the search JSON.
+5. The speakers stay quiet.
+
+`docker logs voice_agent_backend` should show `POST /agent/autosuggest` with status 200. Autosuggest does not write the Voice Bot step 5 or step 6 logs.
+
+If the result is `Sorry, the search did not return a result.`, check `AI_SEARCH_API_KEY` and that this machine can reach `AI_SEARCH_URL`.
+
+## 8. Tuner
+
+Open http://localhost:3001. The form loads from `GET /tuning`. Voice Bot and Autosuggest are separate tabs.
 
 ```bash
-curl -sS http://localhost:8002/tuning | python3 -c 'import json,sys; print(json.load(sys.stdin)["values"]["tts"]["speaker"])'
+curl -sS http://localhost:8002/tuning | python3 -c 'import json,sys; print(json.load(sys.stdin)["values"]["voice"]["tts"]["speaker"])'
 ```
 
 The default speaker is `ritu`.
 
-Change Speaking pace, click **Save for the next call**, and repeat the curl. The saved number is in `agent-backend/data/voice_tuning.json`. Press Start again. The pace applies to that new call. A call that was already open does not change.
+Change Speaking pace on the Voice Bot tab, click **Save for the next call**, and repeat the curl against `["values"]["voice"]["tts"]["pace"]`. The saved number is in `agent-backend/data/voice_tuning.json`. Press Start again. The pace applies to that new call. A call that was already open does not change.
 
-Restart the stack and curl `/tuning` again. The saved pace is still there. **Reset to the built-in defaults** writes the original values back.
+On the Autosuggest tab, city, area, model, and timeout are the search fields. The API URL and key stay in `.env`.
 
-## 8. What a failure usually means
+Restart the stack and curl `/tuning` again. The saved values are still there. **Reset both flows to the built-in defaults** writes the original values back.
+
+## 9. What a failure usually means
 
 | What you see | Where to look |
 | --- | --- |
 | Page does not load | `docker compose logs frontend` and port 3000. For the other computer, `docker compose logs nginx` and port 8443 |
-| Chrome says the connection is not private | The certificate is self-signed. Click **Proceed to &lt;LAN-IP&gt; (unsafe)**. If the name does not match, regenerate the certificate for the current `LIVEKIT_NODE_IP` |
+| Chrome says the connection is not private | The certificate is self-signed. Click **Proceed to \<LAN-IP\> (unsafe)**. If the name does not match, regenerate the certificate for the current `LIVEKIT_NODE_IP` |
 | Login cannot reach the server | On localhost the page calls `http://localhost:8002`. On `https://<LAN-IP>:8443` it calls that same HTTPS host |
 | `Invalid token` on Start | Log out, sign up, log in. The stored JWT does not match this backend |
 | `could not establish signal connection` | The token `url` is still `ws://localhost:7880`, or port 8443 is blocked. An HTTPS page must receive `wss://<LAN-IP>:8443` |
@@ -180,5 +198,7 @@ Restart the stack and curl `/tuning` again. The saved pace is still there. **Res
 | Captions appear, no sound | TCP 7881 or UDP 7882 is blocked, or `LIVEKIT_NODE_IP` is not the address the other computer can route to |
 | Text appears, speech errors | Sarvam TTS status in the worker log. Check speaker and model on the tuner |
 | Reply is the fallback sentence | `POST /agent/respond` failed. Backend log and `SARVAM_API_KEY` on the backend |
+| Search result is the fallback sentence | `POST /agent/autosuggest` failed. Check `AI_SEARCH_API_KEY`, `AI_SEARCH_URL`, and the backend log |
+| Sarvam returns 401 `invalid_subscription_key` | Root `.env` still has a placeholder key, or the worker was not recreated after the key changed |
 
-The fallback sentence from the worker is `Sorry, I couldn't get an answer just now.` The backend's own fallback, when Sarvam chat fails but HTTP to the backend succeeded, is `I'm having trouble processing your request right now. Please try again.`
+The Voice Bot fallback sentence from the worker is `Sorry, I couldn't get an answer just now.` The backend's own fallback, when Sarvam chat fails but HTTP to the backend succeeded, is `I'm having trouble processing your request right now. Please try again.` The Autosuggest fallback from the worker is `Sorry, the search did not return a result.`

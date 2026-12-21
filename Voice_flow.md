@@ -1,8 +1,12 @@
 # Voice flow
 
-One turn, from the microphone on the user device to the speaker on that same device.
+One turn, from the microphone on the user device to the result on that same device.
 
-The browser must be on the machine that runs Docker. LiveKit tells the browser to send and receive media at `127.0.0.1`.
+On this machine, open `http://localhost:3000`. From another computer, open `https://<LAN-IP>:8443`. LiveKit advertises `LIVEKIT_NODE_IP` for media, currently the LAN address of this machine.
+
+The Flow dropdown chooses the path. **Voice Bot** is the spoken reply. **Autosuggest** transcribes the speech, sends that text as `user_query`, and shows the search response.
+
+## Voice Bot
 
 ```
 User device                         This machine
@@ -10,10 +14,11 @@ User device                         This machine
 Microphone
   │ getUserMedia
   ▼
-Browser (localhost:3000)
-  │ 1. HTTPS/HTTP  POST /livekit/token
-  │ 2. WebRTC signaling  ws://localhost:7880
-  │ 3. WebRTC audio      UDP/TCP 7881
+Browser
+  │ 1. POST /livekit/token   {"mode":"voice"}
+  │ 2. WebRTC signaling      ws://localhost:7880
+  │                          or wss://<host>:8443/rtc
+  │ 3. WebRTC audio          TCP 7881, UDP 7882
   ▼
 LiveKit server
   │ room + agent dispatch "voice"
@@ -45,41 +50,70 @@ Browser <audio>
 Speaker
 ```
 
-Captions travel beside the audio. LiveKit transcription events fill "Your message" and "Assistant says". The orb follows the worker attribute `lk.agent.state`.
+Captions travel beside the audio. LiveKit transcription events fill **Your message** and **Assistant says**. The orb follows the worker attribute `lk.agent.state`.
+
+## Autosuggest
+
+The same microphone, token, signaling, media, and STT path runs first. After the final transcript the worker does not speak:
+
+```
+Final transcript
+  │ POST /agent/autosuggest
+  ▼
+Agent backend
+  │ POST AI_SEARCH_URL
+  │ user_query = transcript
+  ▼
+Search JSON
+  │ LiveKit data topic "autosuggest"
+  ▼
+Browser "Search result"
+```
 
 ## 1. Sign in, still on the device
 
 `frontend-ui/src/pages/VoicePage.jsx` shows the login card until `localStorage` has `auth_token`.
 
-`frontend-ui/src/services/auth.js` posts to `http://localhost:8002` when the page host is `localhost` or `127.0.0.1`.
+`frontend-ui/src/services/auth.js` chooses the API base:
 
-- `POST /auth/signup` stores the user in the backend process memory. The password is SHA-256, not bcrypt.
+- HTTPS page: the same host and port, for example `https://172.29.182.162:8443`
+- `localhost` or `127.0.0.1` over HTTP: `http://localhost:8002`
+- any other HTTP host: `http://<host>:8002`
+
+- `POST /auth/signup` stores the user in the backend process memory. The password is SHA-256.
 - `POST /auth/login` checks that store and returns a JWT (`sub` = user id, HS256, 24 hours). The page saves `access_token` as `auth_token`.
 
-Nothing is spoken yet. No LiveKit room exists.
+Nothing is spoken yet. No LiveKit room exists. A successful login logs `Step 1. Sign in, still on the device successfully completed`.
 
 ## 2. Start creates the room
 
 `VoiceWidget.startListening` in `frontend-ui/src/components/VoiceWidget.jsx`:
 
 1. Reads the JWT. If it is missing, the page asks you to sign in.
-2. `POST http://localhost:8002/livekit/token` with `Authorization: Bearer <jwt>`.
+2. `POST /livekit/token` with `Authorization: Bearer <jwt>` and `{"mode":"voice"}` or `{"mode":"autosuggest"}`.
 3. `agent-backend/app/routes/livekit.py` verifies the JWT. A bad or old token returns `{"detail":"Invalid token"}`.
 4. The backend creates `session_id` (UUID) and an empty chat in `llm_service`.
 5. It mints a LiveKit room JWT for room `voice-<session_id>`.
    - Identity is the user id.
    - Grants: join, publish, subscribe.
-   - Room metadata and the agent dispatch metadata are the same JSON: `{"user_token","session_id"}`.
+   - Room metadata and the agent dispatch metadata are the same JSON: `{"user_token","session_id","mode"}`.
    - Dispatch name is `voice`, which is the worker's `agent_name`.
-6. The response is `{url, token, room}`. `url` is `LIVEKIT_PUBLIC_URL`, default `ws://localhost:7880`.
+6. The response is `{url, token, room}`.
+   - HTTPS page: `wss://<host>:8443`
+   - localhost HTTP: `LIVEKIT_PUBLIC_URL`, default `ws://localhost:7880`
+   - other HTTP host: `ws://<host>:7880`
 
 The browser then:
 
 1. `new Room()` from `livekit-client`.
-2. Subscribes to remote audio, transcription, agent state, and disconnect.
+2. Subscribes to remote audio, transcription, data messages, agent state, and disconnect.
 3. `room.connect(url, token)`.
 4. `setMicrophoneEnabled(true)`, which calls `getUserMedia` and publishes a microphone track.
 5. Every 200 ms, reads `localParticipant.audioLevel` for the orb.
+
+On the HTTPS page, signaling goes to `/rtc`. Nginx upgrades that WebSocket and proxies it to LiveKit. Call audio uses TCP `7881` and UDP `7882` directly.
+
+A successful token logs `Step 2. Start creates the room successfully completed`.
 
 ## 3. The worker joins
 
@@ -88,11 +122,14 @@ The browser then:
 `entrypoint`:
 
 1. `ctx.connect()`.
-2. Reads `user_token` and `session_id` from job metadata, then room metadata.
-3. `GET http://backend:8000/tuning` and builds Sarvam STT, Bulbul TTS, and turn handling from that JSON. If the fetch fails, the call uses the built-in defaults.
-4. `AgentSession.start` with `BackendVoiceAgent`.
+2. Reads `user_token`, `session_id`, and `mode` from job metadata, then room metadata.
+3. `GET http://backend:8000/tuning` and loads the `voice` or `autosuggest` profile. If the fetch fails, the call uses the built-in defaults.
+4. Builds Sarvam STT, Bulbul TTS, and turn handling from that profile.
+5. `AgentSession.start` with `BackendVoiceAgent`.
 
-The worker shares the LiveKit container's network, so `127.0.0.1:7880` is the LiveKit server and `backend:8000` is still the Compose backend. The browser uses the published host ports `7880` and `7881`.
+The worker shares the LiveKit container's network, so `127.0.0.1:7880` is the LiveKit server and `backend:8000` is still the Compose backend. The browser uses the published host ports.
+
+A successful session start logs `Step 3. The worker joins successfully completed`.
 
 ## 4. User speech goes to Sarvam
 
@@ -110,10 +147,14 @@ There is no local Silero VAD (`vad=None`). Turn detection mode is `stt`: the wor
 
 Partial and final transcripts are published on the room. The browser `RoomEvent.TranscriptionReceived` handler:
 
-- If the participant is the local user, the text goes to "Your message". A final user segment also sets the orb to thinking.
-- Otherwise the text goes to "Assistant says".
+- If the participant is the local user, the text goes to **Your message**. A final user segment also sets the orb to thinking.
+- Otherwise the text goes to **Assistant says**.
 
-## 5. Reply text is written on the backend
+A final non-empty transcript logs `Step 4. User speech goes to Sarvam successfully completed`.
+
+## 5. Reply text, or the search result
+
+### Voice Bot
 
 `BackendVoiceAgent.llm_node` does not call Sarvam's LLM class for the words. It takes the latest user message from the LiveKit chat context and posts:
 
@@ -125,15 +166,27 @@ Authorization: Bearer <the same user JWT stored in room metadata>
 
 `agent-backend/app/routes/agent.py` checks the JWT again, then `llm_service.get_agent_response`:
 
-1. Loads tuning (`system_prompt`, model, temperature, top_p, max_tokens, history length, timeout).
+1. Loads the Voice Bot reply settings (`system_prompt`, model, temperature, top_p, max_tokens, history length, timeout).
 2. Builds messages: system prompt, the last N stored turns, then this user line.
 3. `sarvam_client.call_llm` posts to `https://api.sarvam.ai/v1/chat/completions`.
 4. `clean_assistant_reply` strips reasoning tags the model sometimes emits.
 5. Appends the user line and the reply to the in-memory session.
 
-The worker yields that string. LiveKit sends it to Bulbul.
+The worker yields that string. LiveKit sends it to Bulbul. A successful stored reply logs `Step 5. Reply text is written on the backend successfully completed`.
+
+### Autosuggest
+
+The worker posts the same transcript to `/agent/autosuggest`. The backend calls `AI_SEARCH_URL` with:
+
+- `chat_id` = session id
+- `user_query` = transcript
+- `model`, `city`, `area`, and timeout from the Autosuggest tuning profile
+
+The API body comes back as pretty-printed JSON. The worker publishes it on the room data channel with topic `autosuggest`. The page writes it under **Search result**. This path does not yield text into TTS.
 
 ## 6. Speech comes back to the device
+
+This step is Voice Bot only.
 
 `sarvam.TTS` default:
 
@@ -142,21 +195,24 @@ The worker yields that string. LiveKit sends it to Bulbul.
 - Language `en-IN`
 - Pace `1.0`
 
-Bulbul audio is published as the worker's microphone/audio track in the room. LiveKit forwards it to subscribers.
+Bulbul audio is published as the worker's audio track in the room. LiveKit forwards it to subscribers.
 
 On the device, `RoomEvent.TrackSubscribed` sees `Track.Kind.Audio`, calls `track.attach()`, and appends the `<audio autoplay>` element. The browser plays it on the speakers.
 
 While the worker is in `speaking`, it sets participant attribute `lk.agent.state`. The page maps that to the orb: `listening`, `thinking`, `speaking`.
 
+When the spoken reply finishes and was not interrupted, the worker logs `Step 6. Speech comes back to the device successfully completed`.
+
 ## 7. Interrupt and stop
 
-If interruptions are enabled (the default), speech from the caller that lasts at least `min_interruption_seconds` (default 0.5) can stop the current reply. `min_interruption_words` defaults to 0, so sound alone can qualify. A false interruption can resume if the caller goes quiet inside `false_interruption_timeout` (default 2 s).
+If interruptions are enabled (the default on Voice Bot), speech from the caller that lasts at least `min_interruption_seconds` (default 0.5) can stop the current reply. `min_interruption_words` defaults to 0, so sound alone can qualify. A false interruption can resume if the caller goes quiet inside `false_interruption_timeout` (default 2 s).
 
 Stop on the page calls `room.disconnect()`. The worker job ends when the room closes. The chat history remains in backend memory until that process restarts.
 
 ## What does not travel this path
 
 - The browser does not send WAV frames.
-- The browser does not call `/agent/respond`.
-- Nginx does not proxy ports `7880` or `7881`.
+- The browser does not call `/agent/respond` or `/agent/autosuggest`.
+- Nginx proxies LiveKit signaling on `/rtc` for the HTTPS page. Call audio uses ports `7881` and `7882`.
 - Tuner changes do not alter a room that has already started. The worker reads tuning once inside `entrypoint`.
+- Autosuggest does not speak the search result, and it does not write the Voice Bot step 5 or step 6 logs.

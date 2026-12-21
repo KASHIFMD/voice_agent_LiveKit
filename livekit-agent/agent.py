@@ -98,6 +98,26 @@ def _section(tuning: dict, name: str) -> dict:
     return section if isinstance(section, dict) else {}
 
 
+async def _autosuggest_reply(user_token: str, session_id: str, text: str) -> str:
+    url = f"{BACKEND_URL}/agent/autosuggest"
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            response = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {user_token}"},
+                json={"session_id": session_id, "text": text},
+            )
+            response.raise_for_status()
+            payload = response.json()
+    except Exception:
+        logger.exception("Autosuggest search failed")
+        return "Sorry, the search did not return a result."
+    reply = payload.get("response") if isinstance(payload, dict) else None
+    if not isinstance(reply, str) or not reply.strip():
+        return "Sorry, the search did not return a result."
+    return reply.strip()
+
+
 async def _backend_reply(user_token: str, session_id: str, text: str) -> str:
     url = f"{BACKEND_URL}/agent/respond"
     try:
@@ -119,15 +139,32 @@ async def _backend_reply(user_token: str, session_id: str, text: str) -> str:
 
 
 class BackendVoiceAgent(Agent):
-    def __init__(self, user_token: str, session_id: str):
+    def __init__(self, user_token: str, session_id: str, mode: str, room):
         super().__init__(
             instructions="The agent backend writes the spoken reply."
         )
         self._user_token = user_token
         self._session_id = session_id
+        self._mode = mode
+        self._room = room
+
+    async def _publish_result(self, text: str) -> None:
+        await self._room.local_participant.publish_data(
+            json.dumps({"type": "autosuggest", "text": text}),
+            reliable=True,
+            topic="autosuggest",
+        )
 
     async def llm_node(self, chat_ctx, tools, model_settings):
         text = _latest_user_text(chat_ctx)
+        if self._mode == "autosuggest":
+            if not text:
+                await self._publish_result("I didn't catch that. Please say it again.")
+                return
+            await self._publish_result(
+                await _autosuggest_reply(self._user_token, self._session_id, text)
+            )
+            return
         if not text:
             yield "I didn't catch that. Please say it again."
             return
@@ -139,11 +176,13 @@ async def entrypoint(ctx: JobContext):
     meta = _call_metadata(ctx)
     user_token = meta.get("user_token")
     session_id = meta.get("session_id")
+    mode = meta.get("mode") if meta.get("mode") in ("voice", "autosuggest") else "voice"
     if not user_token or not session_id:
         logger.error("Missing session metadata; the room will not get a reply")
         return
 
-    tuning = await _load_tuning()
+    profiles = await _load_tuning()
+    tuning = profiles.get(mode) if isinstance(profiles.get(mode), dict) else profiles
     stt_cfg = _section(tuning, "stt")
     tts_cfg = _section(tuning, "tts")
     turn_cfg = _section(tuning, "turn")
@@ -208,8 +247,8 @@ async def entrypoint(ctx: JobContext):
                 "false_interruption_timeout": false_timeout if false_timeout > 0 else None,
             },
             "preemptive_generation": {
-                "enabled": bool(turn_cfg.get("preemptive_generation", True)),
-                "preemptive_tts": bool(turn_cfg.get("preemptive_tts", False)),
+                "enabled": mode != "autosuggest" and bool(turn_cfg.get("preemptive_generation", True)),
+                "preemptive_tts": mode != "autosuggest" and bool(turn_cfg.get("preemptive_tts", False)),
             },
             "user_turn_limit": {
                 "max_words": max_words or None,
@@ -232,7 +271,12 @@ async def entrypoint(ctx: JobContext):
     session.on("user_input_transcribed", _on_user_transcribed)
     session.on("speech_created", _on_speech_created)
     await session.start(
-        agent=BackendVoiceAgent(user_token=user_token, session_id=session_id),
+        agent=BackendVoiceAgent(
+            user_token=user_token,
+            session_id=session_id,
+            mode=mode,
+            room=ctx.room,
+        ),
         room=ctx.room,
     )
     _log_step("Step 3. The worker joins successfully completed")

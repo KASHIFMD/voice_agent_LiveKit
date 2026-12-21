@@ -37,7 +37,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "If you do not know something, say so briefly."
 )
 
-DEFAULTS = {
+VOICE_DEFAULTS = {
     "stt": {
         "model": "saaras:v3-realtime",
         "language": "en-IN",
@@ -87,6 +87,22 @@ DEFAULTS = {
     },
 }
 
+AUTOSUGGEST_DEFAULTS = {
+    "stt": deepcopy(VOICE_DEFAULTS["stt"]),
+    "turn": deepcopy(VOICE_DEFAULTS["turn"]),
+    "search": {
+        "model": "gemma",
+        "city": "Manyata tech park, Bangalore",
+        "area": "",
+        "timeout_seconds": 30.0,
+    },
+}
+
+DEFAULTS = {
+    "voice": VOICE_DEFAULTS,
+    "autosuggest": AUTOSUGGEST_DEFAULTS,
+}
+
 OPTIONS = {
     "speakers": SPEAKERS,
     "languages": LANGUAGES,
@@ -125,18 +141,24 @@ def _merge(base, override):
     return merged
 
 
-def sanitize(raw) -> dict:
-    """Keep only known fields and force them into the ranges the providers accept."""
-    data = _merge(deepcopy(DEFAULTS), raw if isinstance(raw, dict) else {})
+def _profiles(raw) -> dict:
+    """Accept the two-profile document, or an older file that stored one voice setup."""
+    if isinstance(raw, dict) and "voice" not in raw and "stt" in raw:
+        return {"voice": raw}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _sanitize_voice(raw) -> dict:
+    data = _merge(deepcopy(VOICE_DEFAULTS), raw if isinstance(raw, dict) else {})
     stt = data["stt"]
     tts = data["tts"]
     turn = data["turn"]
     llm = data["llm"]
 
-    stt["model"] = _choice(stt["model"], STT_MODELS, DEFAULTS["stt"]["model"])
-    stt["language"] = _choice(stt["language"], LANGUAGES, DEFAULTS["stt"]["language"])
-    stt["stream_type"] = _choice(stt["stream_type"], STT_STREAMS, DEFAULTS["stt"]["stream_type"])
-    stt["mode"] = _choice(stt["mode"], STT_MODES, DEFAULTS["stt"]["mode"])
+    stt["model"] = _choice(stt["model"], STT_MODELS, VOICE_DEFAULTS["stt"]["model"])
+    stt["language"] = _choice(stt["language"], LANGUAGES, VOICE_DEFAULTS["stt"]["language"])
+    stt["stream_type"] = _choice(stt["stream_type"], STT_STREAMS, VOICE_DEFAULTS["stt"]["stream_type"])
+    stt["mode"] = _choice(stt["mode"], STT_MODES, VOICE_DEFAULTS["stt"]["mode"])
     stt["use_custom_vad"] = bool(stt["use_custom_vad"])
     stt["vad_sot_threshold"] = _clamp(stt["vad_sot_threshold"], 0.0, 1.0, float)
     stt["vad_min_speech_ms"] = _clamp(stt["vad_min_speech_ms"], 0, 5000, int)
@@ -152,10 +174,10 @@ def sanitize(raw) -> dict:
             break
     stt["keyterms"] = "\n".join(terms)
 
-    tts_model = _choice(tts["model"], TTS_MODELS, DEFAULTS["tts"]["model"])
+    tts_model = _choice(tts["model"], TTS_MODELS, VOICE_DEFAULTS["tts"]["model"])
     tts["model"] = tts_model
-    tts["speaker"] = _choice(tts["speaker"], SPEAKERS, DEFAULTS["tts"]["speaker"])
-    tts["language"] = _choice(tts["language"], LANGUAGES, DEFAULTS["tts"]["language"])
+    tts["speaker"] = _choice(tts["speaker"], SPEAKERS, VOICE_DEFAULTS["tts"]["speaker"])
+    tts["language"] = _choice(tts["language"], LANGUAGES, VOICE_DEFAULTS["tts"]["language"])
     if tts_model == "bulbul:v4-flash":
         tts["pace"] = _clamp(tts["pace"], 0.5, 2.0, float)
         tts["temperature"] = _clamp(tts["temperature"], 0.01, 1.0, float)
@@ -182,7 +204,7 @@ def sanitize(raw) -> dict:
     turn["max_user_words"] = _clamp(turn["max_user_words"], 0, 500, int)
     turn["max_user_seconds"] = _clamp(turn["max_user_seconds"], 0.0, 120.0, float)
 
-    llm["model"] = _choice(llm["model"], LLM_MODELS, DEFAULTS["llm"]["model"])
+    llm["model"] = _choice(llm["model"], LLM_MODELS, VOICE_DEFAULTS["llm"]["model"])
     prompt = str(llm.get("system_prompt") or "").strip()
     llm["system_prompt"] = prompt or DEFAULT_SYSTEM_PROMPT
     llm["temperature"] = _clamp(llm["temperature"], 0.0, 1.5, float)
@@ -191,6 +213,37 @@ def sanitize(raw) -> dict:
     llm["history_messages"] = _clamp(llm["history_messages"], 0, 50, int)
     llm["timeout_seconds"] = _clamp(llm["timeout_seconds"], 5.0, 60.0, float)
     return data
+
+
+def _sanitize_autosuggest(raw) -> dict:
+    data = _merge(deepcopy(AUTOSUGGEST_DEFAULTS), raw if isinstance(raw, dict) else {})
+    voice_shaped = _sanitize_voice({
+        "stt": data["stt"],
+        "turn": data["turn"],
+        "tts": VOICE_DEFAULTS["tts"],
+        "llm": VOICE_DEFAULTS["llm"],
+    })
+    search = data["search"]
+    model = str(search.get("model") or "").strip()[:40]
+    return {
+        "stt": voice_shaped["stt"],
+        "turn": voice_shaped["turn"],
+        "search": {
+            "model": model or AUTOSUGGEST_DEFAULTS["search"]["model"],
+            "city": str(search.get("city") or "").strip()[:200],
+            "area": str(search.get("area") or "").strip()[:200],
+            "timeout_seconds": _clamp(search.get("timeout_seconds"), 5.0, 60.0, float),
+        },
+    }
+
+
+def sanitize(raw) -> dict:
+    """Keep only known fields and force them into the ranges the providers accept."""
+    profiles = _profiles(raw)
+    return {
+        "voice": _sanitize_voice(profiles.get("voice")),
+        "autosuggest": _sanitize_autosuggest(profiles.get("autosuggest")),
+    }
 
 
 def load_tuning() -> dict:

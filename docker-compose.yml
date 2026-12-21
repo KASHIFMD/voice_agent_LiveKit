@@ -85,6 +85,10 @@ services:
       - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret}
       - LIVEKIT_PUBLIC_URL=${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}
       - LIVEKIT_PUBLIC_HTTPS_PORT=${LIVEKIT_PUBLIC_HTTPS_PORT:-8443}
+      - AI_SEARCH_URL=${AI_SEARCH_URL:-http://192.168.141.160:8082/api/v1/ai_search}
+      - AI_SEARCH_API_KEY=${AI_SEARCH_API_KEY}
+      - AI_SEARCH_CITY=${AI_SEARCH_CITY:-Manyata tech park, Bangalore}
+      - AI_SEARCH_MODEL=${AI_SEARCH_MODEL:-gemma}
     volumes:
       - ./agent-backend:/app
     networks:

@@ -76,7 +76,7 @@ class LLMService:
         message_count = len(session.get("messages", []))
         logger.info(f"Session {session_id}: {message_count} previous messages, turn {session.get('turn_count', 0)}")
         
-        tuning = load_tuning()["llm"]
+        tuning = load_tuning()["voice"]["llm"]
 
         # Build conversation history
         messages = [

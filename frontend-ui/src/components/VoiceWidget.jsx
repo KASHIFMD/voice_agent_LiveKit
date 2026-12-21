@@ -29,6 +29,7 @@ export default function VoiceWidget() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
   const [volume, setVolume] = useState(0);
+  const [mode, setMode] = useState("voice");
   const roomRef = useRef(null);
   const audioRef = useRef(null);
   const levelTimerRef = useRef(null);
@@ -101,6 +102,7 @@ export default function VoiceWidget() {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
+        body: JSON.stringify({ mode }),
       });
       if (!response.ok) {
         const detail = await response.text();
@@ -120,6 +122,18 @@ export default function VoiceWidget() {
 
       room.on(RoomEvent.TrackUnsubscribed, (track) => {
         track.detach().forEach((element) => element.remove());
+      });
+
+      room.on(RoomEvent.DataReceived, (payload) => {
+        try {
+          const data = JSON.parse(new TextDecoder().decode(payload));
+          if (data?.type === "autosuggest" && typeof data.text === "string" && data.text.trim()) {
+            setResponse(data.text);
+            setIsThinking(false);
+          }
+        } catch (err) {
+          console.error("Could not read the search result", err);
+        }
       });
 
       room.on(RoomEvent.TranscriptionReceived, (segments, participant) => {
@@ -195,6 +209,18 @@ export default function VoiceWidget() {
         </div>
         <p className={`orb-status ${orbState}`}>{STATUS_LABEL[orbState]}</p>
 
+        <label className="mode-picker">
+          Flow
+          <select
+            value={mode}
+            onChange={(event) => setMode(event.target.value)}
+            disabled={isListening || isLoading}
+          >
+            <option value="voice">Voice Bot</option>
+            <option value="autosuggest">Autosuggest</option>
+          </select>
+        </label>
+
         {error && <div className="error-message">{error}</div>}
 
         <div className="transcript-box">
@@ -203,7 +229,7 @@ export default function VoiceWidget() {
         </div>
 
         <div className="response-box">
-          <h3>Assistant says</h3>
+          <h3>{mode === "autosuggest" ? "Search result" : "Assistant says"}</h3>
           <p>{response || "Waiting for response..."}</p>
         </div>
 

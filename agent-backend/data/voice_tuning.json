@@ -1,0 +1,87 @@
+{
+  "voice": {
+    "stt": {
+      "model": "saaras:v3-realtime",
+      "language": "en-IN",
+      "stream_type": "fast",
+      "mode": "transcribe",
+      "use_custom_vad": false,
+      "vad_sot_threshold": 0.5,
+      "vad_min_speech_ms": 200,
+      "vad_min_silence_ms": 500,
+      "vad_prefix_padding_ms": 200,
+      "prompt": "",
+      "keyterms": ""
+    },
+    "tts": {
+      "model": "bulbul:v3",
+      "speaker": "ritu",
+      "language": "en-IN",
+      "pace": 1.0,
+      "temperature": 0.6,
+      "pitch": 0.0,
+      "loudness": 1.0,
+      "min_buffer_size": 50,
+      "max_chunk_length": 150
+    },
+    "turn": {
+      "min_delay": 0.5,
+      "max_delay": 3.0,
+      "interruptions": true,
+      "min_interruption_seconds": 0.5,
+      "min_interruption_words": 0,
+      "resume_false_interruption": true,
+      "false_interruption_timeout": 2.0,
+      "preemptive_generation": true,
+      "preemptive_tts": false,
+      "user_away_timeout": 15.0,
+      "max_user_words": 0,
+      "max_user_seconds": 0.0
+    },
+    "llm": {
+      "model": "sarvam-105b-conversations",
+      "system_prompt": "You are a friendly voice assistant on a live phone-like call. Sound natural and interactive. Always reply in English text only, using the Latin alphabet. Even if the user speaks or writes in another language (e.g. Bengali, Tamil, Hindi), understand them but answer only in English. Keep each turn short: about one or two spoken sentences, or a tight recipe step list only when they ask for steps. When helpful, end with a single short follow-up question so the chat keeps flowing. Do not write internal planning, \"maybe\", \"let me\", alternatives you considered, or meta-commentary. Never output angle-bracket tags such as <thinking>, <reasoning>, or <think>, or anything that is not meant to be read aloud. Output only the words you would say out loud, with no preamble or explanation. If you do not know something, say so briefly.",
+      "temperature": 0.7,
+      "top_p": 0.95,
+      "max_tokens": 500,
+      "history_messages": 20,
+      "timeout_seconds": 30.0
+    }
+  },
+  "autosuggest": {
+    "stt": {
+      "model": "saaras:v3-realtime",
+      "language": "en-IN",
+      "stream_type": "fast",
+      "mode": "transcribe",
+      "use_custom_vad": false,
+      "vad_sot_threshold": 0.5,
+      "vad_min_speech_ms": 200,
+      "vad_min_silence_ms": 500,
+      "vad_prefix_padding_ms": 200,
+      "prompt": "",
+      "keyterms": ""
+    },
+    "turn": {
+      "min_delay": 0.5,
+      "max_delay": 3.0,
+      "interruptions": true,
+      "min_interruption_seconds": 0.5,
+      "min_interruption_words": 0,
+      "resume_false_interruption": true,
+      "false_interruption_timeout": 2.0,
+      "preemptive_generation": true,
+      "preemptive_tts": false,
+      "user_away_timeout": 15.0,
+      "max_user_words": 0,
+      "max_user_seconds": 0.0
+    },
+    "search": {
+      "model": "gemma",
+      "city": "Manyata tech park, Bangalore",
+      "area": "",
+      "timeout_seconds": 30.0
+    }
+  },
+  "updated_at": "2026-12-21T10:55:26.668943+00:00"
+}

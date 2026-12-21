@@ -6,6 +6,10 @@ class Settings:
     
     # API Keys
     SARVAM_API_KEY: str = os.getenv("SARVAM_API_KEY", "")
+    AI_SEARCH_URL: str = os.getenv("AI_SEARCH_URL", "http://192.168.141.160:8082/api/v1/ai_search")
+    AI_SEARCH_API_KEY: str = os.getenv("AI_SEARCH_API_KEY", "")
+    AI_SEARCH_CITY: str = os.getenv("AI_SEARCH_CITY", "Manyata tech park, Bangalore")
+    AI_SEARCH_MODEL: str = os.getenv("AI_SEARCH_MODEL", "gemma")
     
     # JWT Configuration
     JWT_SECRET: str = os.getenv("JWT_SECRET", "your-secret-key-change-in-production")

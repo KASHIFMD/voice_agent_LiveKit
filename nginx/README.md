@@ -1,81 +1,86 @@
-# Nginx HTTPS Reverse Proxy Setup
+# Nginx HTTPS reverse proxy
 
-This directory contains the nginx configuration for providing HTTPS access to the voice agent application.
+This directory holds the nginx configuration that serves the voice page over HTTPS and proxies LiveKit signaling.
 
 ## Overview
 
-The nginx reverse proxy:
-- Listens on ports 80 (HTTP) and 443 (HTTPS)
-- Redirects all HTTP traffic to HTTPS
-- Proxies requests to the frontend and the backend
+Compose publishes nginx on host ports `8080` (HTTP) and `8443` (HTTPS). Inside the container, nginx listens on `80` and `443`.
 
-## SSL Certificates
+- HTTP `/health` is proxied to the backend for the container health check.
+- Other HTTP requests redirect to `https://$host:8443`.
+- HTTPS `/rtc` upgrades the LiveKit signaling WebSocket and proxies it to `livekit:7880`.
+- HTTPS `/` serves the frontend.
+- HTTPS `/auth/`, `/session/`, `/agent/`, `/livekit/`, and `/health` go to the backend.
 
-Self-signed SSL certificates are generated for development/testing. These are stored in `nginx/ssl/`.
+Call audio does not pass through nginx. The browser sends media to LiveKit on TCP `7881` and UDP `7882`.
 
-### Generating Certificates
+## SSL certificates
 
-To regenerate SSL certificates:
+Self-signed certificates for development are stored in `nginx/ssl/`.
+
+### Generating certificates
+
+Run this from `nginx/`. The script reads `LIVEKIT_NODE_IP`. If that variable is unset, it uses the first address from `hostname -I`.
 
 ```bash
 cd nginx
-./generate-ssl.sh
+LIVEKIT_NODE_IP=172.29.182.162 ./generate-ssl.sh
 ```
 
-**Note:** Self-signed certificates will show a security warning in browsers. You'll need to accept the certificate to proceed.
+This writes `ssl/cert.pem` and `ssl/key.pem`. The certificate names that LAN address, `localhost`, and `127.0.0.1`.
 
-### Production Certificates
+Chrome shows `ERR_CERT_AUTHORITY_INVALID` for this certificate. Click **Proceed to \<LAN-IP\> (unsafe)**.
 
-For production, replace the self-signed certificates with proper SSL certificates:
-- Use Let's Encrypt (free)
-- Use certificates from a trusted CA
-- Update the certificate paths in `nginx.conf`
+If the LAN address changes, update `LIVEKIT_NODE_IP` in `.env`, generate the certificate again, and recreate `nginx`, `livekit`, and `livekit-agent`.
+
+### Production certificates
+
+For production, replace the self-signed files with certificates from a trusted CA and keep the paths in `nginx.conf`.
 
 ## Access URLs
 
-After starting the services:
+After the services are up, with the current LAN address:
 
-- **HTTPS Frontend:** `https://172.29.186.35`
-- **HTTP (redirects to HTTPS):** `http://172.29.186.35`
+- HTTPS page: `https://172.29.182.162:8443`
+- HTTP redirect: `http://172.29.182.162:8080`
+- Local HTTPS: `https://localhost:8443`
+
+The voice page on `http://localhost:3000` does not need nginx. A browser on another computer needs the HTTPS page so the microphone is allowed.
 
 ## Architecture
 
 ```
-Browser (HTTPS)
+Browser (HTTPS :8443)
     ↓
-Nginx (Port 443)
-    ├─→ Frontend (Port 3000)
-    └─→ Backend API (Port 8000)
+Nginx (container 443)
+    ├─→ Frontend (3000)
+    ├─→ Backend API (8000)
+    └─→ LiveKit signaling /rtc (7880)
 ```
 
 ## Troubleshooting
 
-### Certificate Errors
+### Certificate errors
 
-If you see certificate errors:
-1. Click "Advanced" in your browser
-2. Click "Proceed to 172.29.186.35 (unsafe)"
-3. The certificate will be trusted for this session
+1. Click **Advanced**.
+2. Click **Proceed to \<LAN-IP\> (unsafe)**.
+3. If the name does not match, regenerate the certificate for the current `LIVEKIT_NODE_IP`.
 
-### WebSocket Connection Issues
+### Signaling connection issues
 
-Check nginx logs:
 ```bash
-docker-compose logs nginx
+docker compose logs nginx
 ```
 
-Verify WebSocket path is correct:
-- Should be `wss://172.29.186.35/voice` when accessed via HTTPS
+On the HTTPS page the token URL is `wss://<host>:8443`. `livekit-client` then opens `/rtc`. A plain GET to `/rtc` without a WebSocket upgrade can return 404 from LiveKit. That is not a proxy failure.
 
-### Port Conflicts
+### Port conflicts
 
-If ports 80 or 443 are already in use:
-1. Stop the conflicting service
-2. Or modify `docker-compose.yml` to use different ports
+Host `80` and `443` are often already used. Compose maps `8080` and `8443` instead. If those host ports are taken, change the mappings in `docker-compose.yml` and `LIVEKIT_PUBLIC_HTTPS_PORT`.
 
 ## Files
 
-- `nginx.conf` - Main nginx configuration
-- `Dockerfile` - Docker image for nginx
-- `generate-ssl.sh` - Script to generate self-signed certificates
-- `ssl/` - Directory containing SSL certificates (gitignored)
+- `nginx.conf` — nginx configuration
+- `Dockerfile` — nginx image
+- `generate-ssl.sh` — self-signed certificate for `LIVEKIT_NODE_IP`
+- `ssl/` — certificate files
