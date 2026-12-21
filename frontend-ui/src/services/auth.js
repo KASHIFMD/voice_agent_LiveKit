@@ -20,19 +20,14 @@ class AuthService {
       const protocol = window.location.protocol;
       const currentPort = window.location.port;
       
-      // If localhost, use port 8002 directly
-      if (currentHost === 'localhost' || currentHost === '127.0.0.1') {
+      // HTTPS is nginx, including the published port such as 8443.
+      // HTTP on localhost uses the backend port directly. HTTP on a LAN address does the same.
+      if (protocol === 'https:') {
+        this.backendUrl = `${protocol}//${window.location.host}`;
+      } else if (currentHost === 'localhost' || currentHost === '127.0.0.1') {
         this.backendUrl = "http://localhost:8002";
       } else {
-        // If accessed via HTTPS (through nginx), use same host without port
-        // If accessed via HTTP directly, use port 8002
-        if (protocol === 'https:') {
-          // HTTPS -> backend through nginx (no port needed)
-          this.backendUrl = `${protocol}//${currentHost}`;
-        } else {
-          // HTTP -> direct connection to backend
-          this.backendUrl = `${protocol}//${currentHost}:8002`;
-        }
+        this.backendUrl = `${protocol}//${currentHost}:8002`;
       }
     }
     console.log(`[AuthService] Backend URL initialized to: ${this.backendUrl}`);

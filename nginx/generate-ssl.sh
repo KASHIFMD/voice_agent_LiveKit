@@ -14,9 +14,10 @@ echo ""
 openssl genrsa -out "$SSL_DIR/key.pem" 2048
 
 # Generate certificate signing request and self-sign it
+NODE_IP="${LIVEKIT_NODE_IP:-$(hostname -I | awk '{print $1}')}"
 openssl req -new -x509 -key "$SSL_DIR/key.pem" -out "$SSL_DIR/cert.pem" -days 365 \
-    -subj "/C=US/ST=State/L=City/O=Organization/CN=172.29.186.35" \
-    -addext "subjectAltName=IP:172.29.186.35,DNS:172.29.186.35"
+    -subj "/C=US/ST=State/L=City/O=Organization/CN=${NODE_IP}" \
+    -addext "subjectAltName=IP:${NODE_IP},DNS:${NODE_IP},DNS:localhost,IP:127.0.0.1"
 
 echo ""
 echo "SSL certificate generated successfully!"

@@ -1,0 +1,7 @@
+Keep the drop down menu in the UI, that help define the internal flow.
+
+for example:
+1. Voice Bot
+2. Autosuggest
+
+where Voice Bot is current setup and 

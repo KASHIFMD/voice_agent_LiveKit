@@ -17,6 +17,8 @@ class Settings:
     LIVEKIT_API_SECRET: str = os.getenv("LIVEKIT_API_SECRET", "secret")
     # Address the browser uses. The worker uses the Docker hostname instead.
     LIVEKIT_PUBLIC_URL: str = os.getenv("LIVEKIT_PUBLIC_URL", "ws://localhost:7880")
+    # HTTPS page is served by nginx on this host port. LiveKit signaling is proxied there as wss.
+    LIVEKIT_PUBLIC_HTTPS_PORT: str = os.getenv("LIVEKIT_PUBLIC_HTTPS_PORT", "8443")
     
     # Server Configuration
     DEBUG: bool = os.getenv("DEBUG", "False").lower() == "true"

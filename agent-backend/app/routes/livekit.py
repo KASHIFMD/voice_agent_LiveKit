@@ -3,7 +3,7 @@ import logging
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Request
 from livekit.api import (
     AccessToken,
     RoomAgentDispatch,
@@ -19,6 +19,19 @@ router = APIRouter(prefix="/livekit", tags=["livekit"])
 logger = logging.getLogger(__name__)
 
 
+def _browser_livekit_url(request: Request) -> str:
+    """URL the browser should open. localhost stays on 7880; any other host is reachable from that host."""
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip()
+    host_header = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    hostname = host_header.split(":")[0].strip() or "localhost"
+    if proto == "https":
+        port = settings.LIVEKIT_PUBLIC_HTTPS_PORT
+        return f"wss://{hostname}:{port}"
+    if hostname in ("localhost", "127.0.0.1"):
+        return settings.LIVEKIT_PUBLIC_URL
+    return f"ws://{hostname}:7880"
+
+
 def _log_step(message: str) -> None:
     logger.info("#################################")
     logger.info("#################################")
@@ -31,6 +44,7 @@ def _log_step(message: str) -> None:
 
 @router.post("/token")
 async def create_livekit_token(
+    request: Request,
     current_user: str = Depends(get_current_user),
     authorization: Optional[str] = Header(None),
 ):
@@ -62,7 +76,7 @@ async def create_livekit_token(
     )
     _log_step("Step 2. Start creates the room successfully completed")
     return {
-        "url": settings.LIVEKIT_PUBLIC_URL,
+        "url": _browser_livekit_url(request),
         "token": token,
         "room": room,
     }
