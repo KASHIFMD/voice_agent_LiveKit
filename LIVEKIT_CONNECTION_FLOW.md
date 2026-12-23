@@ -8,7 +8,7 @@ The running setup serves the local page on port `3000` and HTTPS on port `8443`,
 
 ```
 Browser
-  │ 1. POST /livekit/token   { "mode": "voice" | "autosuggest" }
+  │ 1. POST /livekit/token   { "mode": "voice" | "autosuggest", "noise_cancellation_mode": "off" | "dfn3" | "voxlock" }
   │ 2. WebRTC signaling      ws://localhost:7880
   │                          or wss://<host>:8443/rtc
   │ 3. WebRTC media          TCP 7881, UDP 7882
@@ -19,9 +19,12 @@ LiveKit server
   ▼
 LiveKit worker
   │ joins the room and receives microphone frames
+  │ Off, DeepFilterNet3 (DFN3), or VoxLock, from the voice page
 ```
 
-Nothing in this hop sends a WAV file. The browser publishes a WebRTC microphone track. The worker receives those frames inside the LiveKit room.
+Nothing in this hop sends a WAV file. The browser publishes a WebRTC microphone track. The worker receives those frames inside the LiveKit room. The voice page has a three-way **Noise cancellation** control (Off / DFN3 / VoxLock), default Off, remembered in `localStorage.noise_cancellation_mode`. The frontend loads neither model. VoxLock ([arXiv 2610.40727](https://arxiv.org/pdf/2610.40727)) gets no voice sample: audio passes through until it has heard 3 s of speech, then it keeps that voice and removes the others.
+
+The page also has three **Browser audio** switches, Echo cancellation, Noise suppression, and Auto gain, all on by default and stored in `localStorage.browser_audio_processing`. They control the browser's own `getUserMedia` processing and are independent of the worker mode.
 
 ## Where the browser opens the page
 
@@ -50,10 +53,10 @@ POST /livekit/token
 Authorization: Bearer <user jwt>
 Content-Type: application/json
 
-{"mode":"voice"}
+{"mode":"voice","noise_cancellation":false,"noise_cancellation_mode":"off"}
 ```
 
-`mode` is the Flow dropdown. Allowed values are `voice` and `autosuggest`. Any other value is stored as `voice`.
+`mode` is the Flow dropdown. Allowed values are `voice` and `autosuggest`. Any other value is stored as `voice`. `noise_cancellation_mode` is the voice-page control: `off`, `dfn3`, or `voxlock`. A missing or unknown value falls back to the old boolean `noise_cancellation` (true means `dfn3`), then `off`.
 
 3. `agent-backend/app/routes/livekit.py` verifies the JWT through `get_current_user`. A bad signature returns `{"detail":"Invalid token"}`. An expired token returns `{"detail":"Token has expired"}`.
 4. The backend creates `session_id` with `uuid4()` and an empty chat in `llm_service`.
@@ -61,7 +64,7 @@ Content-Type: application/json
 6. Room metadata and the agent-dispatch metadata are the same JSON:
 
 ```json
-{"user_token":"<user jwt>","session_id":"<uuid>","mode":"voice"}
+{"user_token":"<user jwt>","session_id":"<uuid>","mode":"voice","noise_cancellation":false,"noise_cancellation_mode":"off","user_id":"<user id>"}
 ```
 
 The user JWT is stored in room metadata so the worker can call the backend later. It is not written to the step logs.
@@ -87,8 +90,11 @@ After the token response, `VoiceWidget` does this:
 1. `new Room()` from `livekit-client`.
 2. Listens for remote audio, transcription, data messages, agent state, and disconnect.
 3. `room.connect(roomInfo.url, roomInfo.token)`.
-4. `setMicrophoneEnabled(true)`, which calls `getUserMedia` and publishes the microphone track.
-5. Every 200 ms, reads `localParticipant.audioLevel` for the orb.
+4. Publishes the current noise mode on data topic `noise_cancellation`.
+5. `setMicrophoneEnabled(true, {echoCancellation, noiseSuppression, autoGainControl})` from the Browser audio switches, which calls `getUserMedia` and publishes the microphone track.
+6. Every 200 ms, reads `localParticipant.audioLevel` for the orb.
+
+If the noise mode changes during Connecting or Listening, the page saves `localStorage` and publishes `{"type":"noise_cancellation","mode":"dfn3","enabled":true}` on that same topic (`enabled` is kept for older workers). If a Browser audio switch changes mid-call, the page calls `LocalAudioTrack.applyConstraints`, and restarts the microphone track if the browser ignores the live change. Flow stays locked during a call. The noise and browser controls stay enabled.
 
 `livekit-client` opens signaling at the returned URL. For `wss://<host>:8443` it uses the path `/rtc`. Nginx location `/rtc` upgrades that WebSocket and proxies it to `livekit:7880`.
 
@@ -126,19 +132,24 @@ The worker container uses `network_mode: "service:livekit"`, so it shares the Li
 1. `await ctx.connect()`.
 2. Reads metadata from the job, then from the room, with `_call_metadata`.
 3. Requires `user_token` and `session_id`. If either is missing, it logs `Missing session metadata` and returns. The room stays up and silent.
-4. Reads `mode`. Only `voice` and `autosuggest` are kept.
+4. Reads `mode`. Only `voice` and `autosuggest` are kept. Reads `noise_cancellation_mode`, falling back to the old boolean `noise_cancellation` (true means `dfn3`), default `off`.
 5. `GET http://backend:8000/tuning` and selects the `voice` or `autosuggest` profile. If the fetch fails, the call uses the built-in defaults.
 6. Builds Sarvam STT, Bulbul TTS, and turn handling from that profile.
-7. `await session.start(agent=BackendVoiceAgent(...), room=ctx.room)`.
-8. Logs `Step 3. The worker joins successfully completed`.
+7. Starts the noise processor from the prewarmed DeepFilterNet3 and VoxLock models and listens for live `noise_cancellation` data messages.
+8. `await session.start(...)` with that processor on the audio input, so Sarvam receives the frames after the selected mode.
+9. Logs `Step 3. The worker joins successfully completed`.
 
 `session.start` returns after the session is up. The job stays alive until the room closes.
 
-`agent.py` is bind-mounted read-only into the worker. A code change needs a container restart. A requirements change needs an image rebuild.
+`agent.py` and `deepfilter.py` are bind-mounted read-only into the worker. A code change needs a container restart. A requirements or Dockerfile change needs an image rebuild. The worker image also caches the DeepFilterNet3 and VoxLock (`voxlock==1.3.1`, int8) ONNX models.
 
 ## What the worker does with the audio after it joins
 
-LiveKit delivers the microphone frames to `sarvam.STTRealtime`. Defaults, unless the matching tuning profile changes them:
+- **DFN3**: DeepFilterNet3 enhances the microphone frames before Sarvam.
+- **VoxLock**: a per-call `live()` stream runs on its own thread with `VOXLOCK_THREADS` ONNX threads (default 2; one thread is slower than real time on this machine). Frames are resampled 24 kHz to 16 kHz and back with `soxr`. Until VoxLock has heard 3 s of speech, the original frames go through. At the lock it replays the call so far (up to 30 s), so isolation starts a few seconds later. After that, input older than about 200 ms is dropped to keep the delay bounded, and the original frame is used whenever isolated audio is not ready.
+- **Off**: the original frames go through.
+
+Any model or frame failure passes the original audio through. LiveKit then delivers those frames to `sarvam.STTRealtime`. Defaults, unless the matching tuning profile changes them:
 
 - model `saaras:v3-realtime`
 - language `en-IN`
@@ -210,11 +221,12 @@ Stop calls `room.disconnect()`. The worker job ends when the participant leaves 
 
 | File | Role in this hop |
 | --- | --- |
-| `frontend-ui/src/components/VoiceWidget.jsx` | Flow dropdown, token request, room connect, microphone, captions, search result |
+| `frontend-ui/src/components/VoiceWidget.jsx` | Flow dropdown, Off / DFN3 / VoxLock control, Browser audio switches, token request, room connect, microphone, captions, search result |
 | `frontend-ui/src/services/auth.js` | API base for localhost, LAN HTTP, and HTTPS |
 | `agent-backend/app/routes/livekit.py` | JWT check, room token, dispatch, browser LiveKit URL |
 | `nginx/nginx.conf` | HTTPS page, API proxy, `/rtc` signaling proxy |
 | `docker-compose.yml` | Published ports, `LIVEKIT_NODE_IP`, worker network |
 | `livekit-agent/agent.py` | Worker join, STT, Voice Bot reply, Autosuggest result |
+| `livekit-agent/deepfilter.py` | Off / DeepFilterNet3 / VoxLock on microphone frames before Sarvam, plus `/noise` scope data |
 | `agent-backend/app/routes/agent.py` | `/agent/respond` and `/agent/autosuggest` |
 | `agent-backend/app/services/voice_tuning.py` | Separate Voice Bot and Autosuggest profiles |

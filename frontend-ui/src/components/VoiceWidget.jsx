@@ -12,6 +12,80 @@ const STATUS_LABEL = {
   speaking: "Speaking",
 };
 
+const LEGACY_NOISE_CANCELLATION_KEY = "noise_cancellation";
+const NOISE_MODE_KEY = "noise_cancellation_mode";
+const BROWSER_AUDIO_KEY = "browser_audio_processing";
+const VOICE_ROOM_KEY = "voice_room";
+
+const NOISE_MODES = [
+  { value: "off", label: "Off" },
+  { value: "dfn3", label: "DFN3" },
+  { value: "voxlock", label: "VoxLock" },
+];
+
+const BROWSER_AUDIO_OPTIONS = [
+  { key: "echoCancellation", label: "Echo cancellation" },
+  { key: "noiseSuppression", label: "Noise suppression" },
+  { key: "autoGainControl", label: "Auto gain" },
+];
+
+const DEFAULT_BROWSER_AUDIO = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+};
+
+function readNoiseMode() {
+  const stored = localStorage.getItem(NOISE_MODE_KEY);
+  if (NOISE_MODES.some((option) => option.value === stored)) return stored;
+  const legacy = localStorage.getItem(LEGACY_NOISE_CANCELLATION_KEY);
+  const migrated = legacy === "true" ? "dfn3" : "off";
+  localStorage.setItem(NOISE_MODE_KEY, migrated);
+  localStorage.removeItem(LEGACY_NOISE_CANCELLATION_KEY);
+  return migrated;
+}
+
+function readBrowserAudio() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(BROWSER_AUDIO_KEY) || "{}");
+    const settings = { ...DEFAULT_BROWSER_AUDIO };
+    BROWSER_AUDIO_OPTIONS.forEach(({ key }) => {
+      if (typeof stored[key] === "boolean") settings[key] = stored[key];
+    });
+    return settings;
+  } catch {
+    return { ...DEFAULT_BROWSER_AUDIO };
+  }
+}
+
+async function publishNoiseMode(room, mode) {
+  if (!room?.localParticipant) return;
+  const payload = new TextEncoder().encode(
+    JSON.stringify({ type: "noise_cancellation", mode, enabled: mode !== "off" })
+  );
+  await room.localParticipant.publishData(payload, {
+    reliable: true,
+    topic: "noise_cancellation",
+  });
+}
+
+async function applyBrowserAudio(room, settings) {
+  const track = room?.localParticipant?.getTrackPublication(Track.Source.Microphone)?.track;
+  if (!track) return;
+  try {
+    await track.applyConstraints(settings);
+  } catch (err) {
+    console.warn("Browser rejected the live audio change; restarting the microphone", err);
+  }
+  const current = track.mediaStreamTrack?.getSettings?.() || {};
+  const mismatch = BROWSER_AUDIO_OPTIONS.some(
+    ({ key }) => key in current && current[key] !== settings[key]
+  );
+  if (mismatch) {
+    await track.restartTrack(settings);
+  }
+}
+
 function segmentText(segments) {
   return segments
     .map((segment) => segment.text || "")
@@ -30,9 +104,33 @@ export default function VoiceWidget() {
   const [isThinking, setIsThinking] = useState(false);
   const [volume, setVolume] = useState(0);
   const [mode, setMode] = useState("voice");
+  const [noiseMode, setNoiseMode] = useState(readNoiseMode);
+  const [browserAudio, setBrowserAudio] = useState(readBrowserAudio);
   const roomRef = useRef(null);
   const audioRef = useRef(null);
   const levelTimerRef = useRef(null);
+  const noiseModeRef = useRef(noiseMode);
+  noiseModeRef.current = noiseMode;
+  const browserAudioRef = useRef(browserAudio);
+  browserAudioRef.current = browserAudio;
+
+  const notifyCallEnded = async (roomName) => {
+    const token = authService.getToken();
+    if (!token || !roomName) return;
+    try {
+      await fetch(`${authService.backendUrl}/livekit/end`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ room: roomName }),
+        keepalive: true,
+      });
+    } catch (err) {
+      console.error("Could not end the voice room", err);
+    }
+  };
 
   const disconnectRoom = () => {
     if (levelTimerRef.current) {
@@ -47,6 +145,9 @@ export default function VoiceWidget() {
     if (audioRef.current) {
       audioRef.current.replaceChildren();
     }
+    const roomName = localStorage.getItem(VOICE_ROOM_KEY);
+    localStorage.removeItem(VOICE_ROOM_KEY);
+    notifyCallEnded(roomName);
   };
 
   useEffect(() => {
@@ -87,7 +188,9 @@ export default function VoiceWidget() {
       setIsThinking(false);
       setVolume(0);
       setIsLoading(true);
+      const previousRoom = localStorage.getItem(VOICE_ROOM_KEY);
       disconnectRoom();
+      await notifyCallEnded(previousRoom);
 
       const token = authService.getToken();
       if (!token) {
@@ -102,13 +205,18 @@ export default function VoiceWidget() {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ mode }),
+        body: JSON.stringify({
+          mode,
+          noise_cancellation: noiseModeRef.current !== "off",
+          noise_cancellation_mode: noiseModeRef.current,
+        }),
       });
       if (!response.ok) {
         const detail = await response.text();
         throw new Error(detail || "Could not start the voice room");
       }
       const roomInfo = await response.json();
+      localStorage.setItem(VOICE_ROOM_KEY, roomInfo.room);
 
       const room = new Room();
       roomRef.current = room;
@@ -169,7 +277,8 @@ export default function VoiceWidget() {
       });
 
       await room.connect(roomInfo.url, roomInfo.token);
-      await room.localParticipant.setMicrophoneEnabled(true);
+      await publishNoiseMode(room, noiseModeRef.current);
+      await room.localParticipant.setMicrophoneEnabled(true, { ...browserAudioRef.current });
 
       levelTimerRef.current = setInterval(() => {
         const level = room.localParticipant?.audioLevel || 0;
@@ -192,6 +301,34 @@ export default function VoiceWidget() {
     setIsSpeaking(false);
     setIsThinking(false);
     setVolume(0);
+  };
+
+  const onNoiseModeChange = async (nextMode) => {
+    if (nextMode === noiseModeRef.current) return;
+    setNoiseMode(nextMode);
+    noiseModeRef.current = nextMode;
+    localStorage.setItem(NOISE_MODE_KEY, nextMode);
+    const room = roomRef.current;
+    if (!room) return;
+    try {
+      await publishNoiseMode(room, nextMode);
+    } catch (err) {
+      console.error("Could not update the noise mode", err);
+    }
+  };
+
+  const onBrowserAudioChange = async (key, enabled) => {
+    const next = { ...browserAudioRef.current, [key]: enabled };
+    setBrowserAudio(next);
+    browserAudioRef.current = next;
+    localStorage.setItem(BROWSER_AUDIO_KEY, JSON.stringify(next));
+    const room = roomRef.current;
+    if (!room) return;
+    try {
+      await applyBrowserAudio(room, next);
+    } catch (err) {
+      console.error("Could not update browser audio processing", err);
+    }
   };
 
   return (
@@ -220,6 +357,49 @@ export default function VoiceWidget() {
             <option value="autosuggest">Autosuggest</option>
           </select>
         </label>
+
+        <div className="noise-mode">
+          <span className="noise-mode-label" id="noise-mode-label">
+            Noise cancellation
+          </span>
+          <div className="noise-segments" role="radiogroup" aria-labelledby="noise-mode-label">
+            {NOISE_MODES.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={noiseMode === option.value}
+                className={`noise-segment ${noiseMode === option.value ? "selected" : ""}`}
+                onClick={() => onNoiseModeChange(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          {noiseMode === "voxlock" && (
+            <p className="noise-hint">
+              Audio passes through until VoxLock has heard 3 s of your speech, then other voices are removed.
+            </p>
+          )}
+        </div>
+
+        <div className="browser-audio">
+          <span className="browser-audio-label">Browser audio</span>
+          {BROWSER_AUDIO_OPTIONS.map(({ key, label }) => (
+            <label key={key} className="noise-toggle">
+              {label}
+              <span className="noise-switch-wrap">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={browserAudio[key]}
+                  onChange={(event) => onBrowserAudioChange(key, event.target.checked)}
+                />
+                <span className="noise-switch" aria-hidden="true" />
+              </span>
+            </label>
+          ))}
+        </div>
 
         {error && <div className="error-message">{error}</div>}
 

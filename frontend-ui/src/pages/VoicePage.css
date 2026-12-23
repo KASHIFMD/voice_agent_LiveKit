@@ -125,6 +125,26 @@
   margin: 0;
 }
 
+.page-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.btn-monitor {
+  padding: 10px 20px;
+  background: #1c2030;
+  color: #f4f6fb;
+  border: 1px solid #3a425c;
+  border-radius: 6px;
+  text-decoration: none;
+  font-weight: bold;
+}
+
+.btn-monitor:hover {
+  border-color: #7c9cff;
+}
+
 .btn-logout {
   padding: 10px 20px;
   background: #ff6b6b;

@@ -20,7 +20,7 @@ The worker has no network of its own. It uses the LiveKit container's interfaces
 Bind mounts:
 
 - `./agent-backend:/app` on the backend. Code edits are visible after a process restart. `uvicorn` is started without `--reload`, so a restart is required. The tuning file is written under this mount at `/app/data/voice_tuning.json`, which is `agent-backend/data/voice_tuning.json` on the host.
-- `./livekit-agent/agent.py:/app/agent.py:ro` on the worker. A change to `agent.py` needs a worker recreate or restart, not an image rebuild. Dependency changes in `livekit-agent/requirements.txt` still need an image rebuild.
+- `./livekit-agent/agent.py:/app/agent.py:ro` and `./livekit-agent/deepfilter.py:/app/deepfilter.py:ro` on the worker. A change to those files needs a worker recreate or restart, not an image rebuild. Dependency changes in `livekit-agent/requirements.txt` still need an image rebuild.
 - `./nginx/ssl:/etc/nginx/ssl:ro`.
 
 The frontend image is a production CRA build. A UI change needs `docker compose up --build frontend`. The tuner image copies `app.py`, so a tuner change needs a tuner rebuild.
@@ -47,7 +47,7 @@ Create React App, `react-scripts` 5, React 18. Production image: `frontend-ui/Do
 Voice UI:
 
 - `frontend-ui/src/pages/VoicePage.jsx` — login card or voice card. Logout clears `auth_token`.
-- `frontend-ui/src/components/VoiceWidget.jsx` — the call and the Flow dropdown.
+- `frontend-ui/src/components/VoiceWidget.jsx` — the call, the Flow dropdown, the Off / DFN3 / VoxLock noise control, and the Browser audio switches.
 - `frontend-ui/src/components/VoiceWidget.css`, `VoicePage.css`, `App.css` — page, orb, captions.
 - Package `livekit-client` (locked at 2.26.x in `package.json`).
 - Package `react-ai-voice-visualizer` `VoiceOrb`. States used: `idle`, `listening`, `thinking`, `speaking`. Connecting is shown as idle on the orb and as the status line "Connecting".
@@ -55,13 +55,15 @@ Voice UI:
 `VoiceWidget` state:
 
 - `mode` — `voice` (default) or `autosuggest`. The dropdown is disabled while connecting or listening.
+- `noiseMode` — `off`, `dfn3`, or `voxlock`, restored from `localStorage.noise_cancellation_mode`. On first load an old `localStorage.noise_cancellation=true` is migrated to `dfn3` and the old key is removed. Missing means off. The control stays enabled during Connecting and Listening. VoxLock shows a hint that audio passes through until 3 s of speech are heard.
+- `browserAudio` — `{echoCancellation, noiseSuppression, autoGainControl}`, each default true, stored as JSON in `localStorage.browser_audio_processing`. Passed to `setMicrophoneEnabled(true, ...)`. A mid-call change calls `LocalAudioTrack.applyConstraints`, then `restartTrack` if `getSettings()` still disagrees.
 - `isListening` — room is up.
 - `isLoading` — token request or connect in progress.
 - `isSpeaking` / `isThinking` — from agent attribute `lk.agent.state`, with a local thinking flag when a final user transcript arrives.
 - `transcript` / `response` — caption strings. Autosuggest labels the second box **Search result**.
 - `volume` — `room.localParticipant.audioLevel`, sampled every 200 ms, passed to the orb only while listening.
 
-Start posts `{mode}` to `/livekit/token`.
+Start posts `{mode, noise_cancellation, noise_cancellation_mode}` to `/livekit/token` (`noise_cancellation` is `mode != "off"`, kept for compatibility). After connect, and whenever the noise mode changes during a call, the page publishes `{"type":"noise_cancellation","mode":...,"enabled":...}` on data topic `noise_cancellation`. The frontend loads neither DeepFilterNet3 nor VoxLock.
 
 Room handlers:
 
@@ -142,14 +144,14 @@ The request header is `X-API-Key`. Timeout is `search.timeout_seconds`. A transp
 
 ### 3.4 LiveKit token
 
-`POST /livekit/token` in `app/routes/livekit.py`. Depends on `get_current_user`, and also reads the raw `Authorization` header so the same user JWT can be placed in room metadata for the worker. The optional body is `{mode}`. Allowed modes are `voice` and `autosuggest`. Any other value becomes `voice`.
+`POST /livekit/token` in `app/routes/livekit.py`. Depends on `get_current_user`, and also reads the raw `Authorization` header so the same user JWT can be placed in room metadata for the worker. The optional body is `{mode, noise_cancellation, noise_cancellation_mode}`. Allowed modes are `voice` and `autosuggest`. Any other value becomes `voice`. `noise_cancellation_mode` must be `off`, `dfn3`, or `voxlock`; anything else falls back to the boolean `noise_cancellation` (true means `dfn3`, default false means `off`).
 
 Steps:
 
 1. `session_id = uuid4()`.
 2. `llm_service.get_or_create_session(session_id, current_user)`.
 3. Room name `voice-{session_id}`.
-4. Metadata string `{"user_token":"<jwt>","session_id":"<uuid>","mode":"<mode>"}`.
+4. Metadata string `{"user_token":"<jwt>","session_id":"<uuid>","mode":"<mode>","noise_cancellation":false,"noise_cancellation_mode":"off","user_id":"<user id>"}`.
 5. `livekit.api.AccessToken` with `VideoGrants(room_join=True, room=room, can_publish=True, can_subscribe=True)`.
 6. `with_room_config(RoomConfiguration(metadata=..., agents=[RoomAgentDispatch(agent_name="voice", metadata=...)]))`.
 7. Response `{url, token, room}`.
@@ -189,21 +191,27 @@ The Streamlit process (`frontend-ui/tuning/app.py`, Streamlit 1.41.1) calls `BAC
 
 ## 4. LiveKit worker
 
-`livekit-agent/requirements.txt`: `livekit-agents==1.9.5`, `livekit-plugins-sarvam==1.9.5`, `httpx>=0.27`. The Sarvam plugin pulls `livekit-agents[codecs,openai]`. Image Python is 3.11. Command inside Compose is `python agent.py start` (production worker mode). `WorkerOptions(entrypoint_fnc=entrypoint, agent_name="voice")`.
+`livekit-agent/requirements.txt`: `livekit-agents==1.9.5`, `livekit-plugins-sarvam==1.9.5`, `httpx>=0.27`, `deepfilter-stream==0.2.0`, `voxlock==1.3.1` (which brings `onnxruntime`, `soxr`, and `huggingface_hub`). The Sarvam plugin pulls `livekit-agents[codecs,openai]`. Image Python is 3.11. The Dockerfile pre-downloads the DeepFilterNet3 and VoxLock int8 ONNX models. Command inside Compose is `python agent.py start` (production worker mode). `WorkerOptions(entrypoint_fnc=entrypoint, prewarm_fnc=prewarm, agent_name="voice")`. Prewarm loads both shared models into process userdata (`df_model`, `vox_model`). VoxLock uses `VOXLOCK_THREADS` ONNX threads, default 2. On this machine one thread runs at 1.12× real time (too slow) and two at 0.68×.
 
 `entrypoint` (`livekit-agent/agent.py`):
 
 1. `await ctx.connect()`.
 2. `_call_metadata`: `ctx.job.metadata`, else `ctx.room.metadata`, JSON object. Missing `user_token` or `session_id` logs `Missing session metadata` and returns without a session. The room stays up and silent.
-3. `mode` is `voice` or `autosuggest`.
+3. `mode` is `voice` or `autosuggest`. `normalize_mode` reads `noise_cancellation_mode`, falling back to the boolean `noise_cancellation` (true means `dfn3`), default `off`.
 4. `_load_tuning`: `GET {BACKEND_URL}/tuning`, 5 s, uses `payload["values"]`. The worker then selects `values[mode]`. Any failure returns `{}` and the session constructors fall back to the same defaults as an empty section.
 5. `sarvam.STTRealtime(**stt_kwargs)` with `endpointing="vad"`.
 6. `sarvam.TTS(...)` with pace, temperature, pitch, loudness, buffer sizes. Autosuggest still constructs TTS because the session expects it, and `llm_node` does not yield speech on that path.
 7. `sarvam.LLM()` is passed to `AgentSession` because the session requires an LLM object. `BackendVoiceAgent.llm_node` does not call it.
 8. `vad=None`. Turn detection is fixed to `"stt"`.
 9. `turn_handling` dict matches LiveKit Agents 1.9 `TurnHandlingOptions`. For Autosuggest, `preemptive_generation` and `preemptive_tts` are forced off.
-10. `await session.start(agent=BackendVoiceAgent(...), room=ctx.room)`.
-11. Logs `Step 3. The worker joins successfully completed`.
+10. A `DeepFilterProcessor` is created from the prewarmed models with the starting mode. `ctx.room` listens for `data_received`. A payload `{"type":"noise_cancellation","mode":...}` (or the older `enabled` boolean) sets `processor.mode`. The processor's `enabled` property always returns true, because LiveKit skips `_process` otherwise and the `/noise` monitor needs frames in every mode.
+11. `await session.start(..., room_options=RoomOptions(audio_input=AudioInputOptions(noise_cancellation=processor)))`. Modes:
+    - `dfn3`: DeepFilterNet3 streaming enhancement.
+    - `voxlock`: a `_VoxLockRunner` per call owns `VoxLock.live()` on a daemon thread. `_process` feeds the float frame and takes isolated samples if enough are ready, otherwise returns the original frame. The thread resamples 24 kHz to 16 kHz and back with `soxr.ResampleStream`. Before the lock (3 s of speech, counted as 10 ms frames at least 10 dB above the 2 s noise floor) the original audio passes through. The lock replays up to 30 s of call history, so isolated audio begins a few seconds after the 3 s. Once locked, queued input beyond 4 chunks (about 200 ms) is dropped and pending output is capped at 250 ms, so delay stays bounded.
+    - `off`: original frames.
+    Any model or frame failure passes the original frames through. Switching modes resets DFN3 and closes the VoxLock runner, so returning to VoxLock starts a new 3 s warm-up.
+12. `_publish_scope` sends `{"type":"noise_scope","mode":...,"enabled":mode != "off","voxlock_locked":...,"before":[...],"after":[...]}` every 50 ms on lossy topic `noise_scope` for `/noise`.
+13. Logs `Step 3. The worker joins successfully completed`.
 
 A final non-empty user transcript logs `Step 4. User speech goes to Sarvam successfully completed`.
 
@@ -229,13 +237,13 @@ Proxied prefixes: `/` to `frontend:3000`; `/auth/`, `/session/`, `/agent/`, `/li
 
 ## 6. Protocols on one turn
 
-1. Browser → backend: HTTP `POST /livekit/token`, header `Authorization: Bearer <user jwt>`, body `{"mode":"voice"}` or `{"mode":"autosuggest"}`.
+1. Browser → backend: HTTP `POST /livekit/token`, header `Authorization: Bearer <user jwt>`, body `{"mode":"voice","noise_cancellation":false,"noise_cancellation_mode":"off"}` or the Autosuggest equivalent.
 2. Backend → browser: JSON `{url, token, room}`. `token` is a LiveKit JWT, not the user JWT.
 3. Browser → LiveKit: WebSocket signaling with the LiveKit JWT. Localhost uses `ws://localhost:7880`. The HTTPS page uses `wss://<host>:8443/rtc`.
 4. Browser → LiveKit: WebRTC audio publish of the microphone. ICE host is `LIVEKIT_NODE_IP`. Media uses TCP `7881` and UDP `7882`.
 5. LiveKit → worker: job assignment because `RoomAgentDispatch.agent_name == "voice"`. Job metadata is the JSON from section 3.4.
-6. Worker → LiveKit: subscribe to the user track, publish transcriptions, set `lk.agent.state`. Voice Bot also publishes TTS audio. Autosuggest publishes the search result on the data channel.
-7. Worker → Sarvam: streaming STT. Voice Bot also calls Bulbul TTS.
+6. Worker → LiveKit: subscribe to the user track, publish transcriptions, set `lk.agent.state`. Voice Bot also publishes TTS audio. Autosuggest publishes the search result on the data channel. A live noise-mode change arrives on data topic `noise_cancellation`.
+7. Worker → Sarvam: streaming STT, after the selected noise mode (Off, DFN3, or VoxLock). Voice Bot also calls Bulbul TTS.
 8. Worker → backend: Voice Bot `POST /agent/respond`; Autosuggest `POST /agent/autosuggest`. Both send the user JWT and `{session_id, text}`.
 9. Backend → Sarvam or AI search: Voice Bot `POST https://api.sarvam.ai/v1/chat/completions`. Autosuggest `POST AI_SEARCH_URL` with `user_query` set to the transcript.
 10. LiveKit → browser: Voice Bot plays the subscribed audio track. Autosuggest writes the data message under **Search result**. Transcription events update **Your message**.

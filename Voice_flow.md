@@ -6,6 +6,13 @@ On this machine, open `http://localhost:3000`. From another computer, open `http
 
 The Flow dropdown chooses the path. **Voice Bot** is the spoken reply. **Autosuggest** transcribes the speech, sends that text as `user_query`, and shows the search response.
 
+**Noise cancellation** is a three-way control on the voice page: **Off**, **DFN3**, or **VoxLock**. The first visit is Off. Later visits restore the last choice from `localStorage.noise_cancellation_mode`; an old `noise_cancellation=true` becomes DFN3. The control stays usable during a live call. Both models run only in the LiveKit worker, after LiveKit delivers microphone frames and before Sarvam.
+
+- **DFN3** is DeepFilterNet3. It removes background noise.
+- **VoxLock** ([arXiv 2610.40727](https://arxiv.org/pdf/2610.40727)) keeps the caller's voice and removes other voices. No voice sample is given, so audio passes through unchanged until VoxLock has heard 3 s of speech. It then locks onto that voice. The lock first replays the call so far, up to 30 s, so isolation starts a few seconds after the 3 s of speech.
+
+**Browser audio** has three separate switches: Echo cancellation, Noise suppression, and Auto gain. All are on by default and stored in `localStorage.browser_audio_processing`. They are passed to `getUserMedia` at connect and applied mid-call with `applyConstraints`, or a microphone restart if the browser ignores the live change. They are independent of the worker noise mode.
+
 ## Voice Bot
 
 ```
@@ -15,7 +22,7 @@ Microphone
   │ getUserMedia
   ▼
 Browser
-  │ 1. POST /livekit/token   {"mode":"voice"}
+  │ 1. POST /livekit/token   {"mode":"voice","noise_cancellation_mode":"off"}
   │ 2. WebRTC signaling      ws://localhost:7880
   │                          or wss://<host>:8443/rtc
   │ 3. WebRTC audio          TCP 7881, UDP 7882
@@ -24,7 +31,7 @@ LiveKit server
   │ room + agent dispatch "voice"
   ▼
 LiveKit worker
-  │ audio frames
+  │ Off, DFN3, or VoxLock
   ▼
 Sarvam streaming STT
   │ final transcript
@@ -90,13 +97,13 @@ Nothing is spoken yet. No LiveKit room exists. A successful login logs `Step 1. 
 `VoiceWidget.startListening` in `frontend-ui/src/components/VoiceWidget.jsx`:
 
 1. Reads the JWT. If it is missing, the page asks you to sign in.
-2. `POST /livekit/token` with `Authorization: Bearer <jwt>` and `{"mode":"voice"}` or `{"mode":"autosuggest"}`.
+2. `POST /livekit/token` with `Authorization: Bearer <jwt>` and `{"mode":"voice","noise_cancellation":false,"noise_cancellation_mode":"off"}` or the Autosuggest equivalent. `noise_cancellation_mode` is `off`, `dfn3`, or `voxlock`. If it is missing or unknown, the old boolean `noise_cancellation=true` means `dfn3`, otherwise `off`.
 3. `agent-backend/app/routes/livekit.py` verifies the JWT. A bad or old token returns `{"detail":"Invalid token"}`.
 4. The backend creates `session_id` (UUID) and an empty chat in `llm_service`.
 5. It mints a LiveKit room JWT for room `voice-<session_id>`.
    - Identity is the user id.
    - Grants: join, publish, subscribe.
-   - Room metadata and the agent dispatch metadata are the same JSON: `{"user_token","session_id","mode"}`.
+   - Room metadata and the agent dispatch metadata are the same JSON: `{"user_token","session_id","mode","noise_cancellation","noise_cancellation_mode","user_id"}`.
    - Dispatch name is `voice`, which is the worker's `agent_name`.
 6. The response is `{url, token, room}`.
    - HTTPS page: `wss://<host>:8443`
@@ -108,7 +115,7 @@ The browser then:
 1. `new Room()` from `livekit-client`.
 2. Subscribes to remote audio, transcription, data messages, agent state, and disconnect.
 3. `room.connect(url, token)`.
-4. `setMicrophoneEnabled(true)`, which calls `getUserMedia` and publishes a microphone track.
+4. Publishes the noise mode, then `setMicrophoneEnabled(true, {echoCancellation, noiseSuppression, autoGainControl})` from the Browser audio switches, which calls `getUserMedia` and publishes a microphone track.
 5. Every 200 ms, reads `localParticipant.audioLevel` for the orb.
 
 On the HTTPS page, signaling goes to `/rtc`. Nginx upgrades that WebSocket and proxies it to LiveKit. Call audio uses TCP `7881` and UDP `7882` directly.
@@ -122,10 +129,11 @@ A successful token logs `Step 2. Start creates the room successfully completed`.
 `entrypoint`:
 
 1. `ctx.connect()`.
-2. Reads `user_token`, `session_id`, and `mode` from job metadata, then room metadata.
+2. Reads `user_token`, `session_id`, `mode`, and `noise_cancellation_mode` from job metadata, then room metadata. Missing mode falls back to the old boolean `noise_cancellation` (true means DFN3), then off.
 3. `GET http://backend:8000/tuning` and loads the `voice` or `autosuggest` profile. If the fetch fails, the call uses the built-in defaults.
 4. Builds Sarvam STT, Bulbul TTS, and turn handling from that profile.
-5. `AgentSession.start` with `BackendVoiceAgent`.
+5. `AgentSession.start` with `BackendVoiceAgent`. Microphone frames go through the selected noise mode, then to Sarvam.
+6. A later mode change arrives as a reliable data message `{"type":"noise_cancellation","mode":"voxlock","enabled":true}` on topic `noise_cancellation`. Room metadata stays the value from token mint.
 
 The worker shares the LiveKit container's network, so `127.0.0.1:7880` is the LiveKit server and `backend:8000` is still the Compose backend. The browser uses the published host ports.
 
@@ -135,7 +143,9 @@ A successful session start logs `Step 3. The worker joins successfully completed
 
 The microphone track is WebRTC audio, not a WAV file and not a browser WebSocket of PCM chunks.
 
-LiveKit delivers frames to `sarvam.STTRealtime`:
+In DFN3 mode the worker runs DeepFilterNet3 on those frames first (48 kHz inside the model, about 32 ms delay). In VoxLock mode a per-call VoxLock `live()` stream runs on its own thread: frames are resampled from 24 kHz to 16 kHz and back with `soxr`, and the original frame is used whenever isolated audio is not ready. Once locked, input older than about 200 ms is dropped so the delay stays bounded. VoxLock uses `VOXLOCK_THREADS` ONNX threads, default 2; one thread is slower than real time on this machine. In Off mode the original frames go through. A model or frame failure logs and passes the original audio through, so the call still runs.
+
+LiveKit then delivers the frames to `sarvam.STTRealtime`:
 
 - Model default `saaras:v3-realtime`
 - Language `en-IN`
@@ -215,4 +225,6 @@ Stop on the page calls `room.disconnect()`. The worker job ends when the room cl
 - The browser does not call `/agent/respond` or `/agent/autosuggest`.
 - Nginx proxies LiveKit signaling on `/rtc` for the HTTPS page. Call audio uses ports `7881` and `7882`.
 - Tuner changes do not alter a room that has already started. The worker reads tuning once inside `entrypoint`.
+- The tuner has no noise-cancellation or browser audio control. Those live on the voice page.
+- `/noise` shows the selected mode from the worker's `noise_scope` packets (`mode`, `enabled`, `voxlock_locked`). In VoxLock mode it says whether the worker is still learning the voice or is isolating the caller.
 - Autosuggest does not speak the search result, and it does not write the Voice Bot step 5 or step 6 logs.

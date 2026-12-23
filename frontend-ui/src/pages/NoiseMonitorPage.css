@@ -1,0 +1,97 @@
+.noise-monitor-page {
+  min-height: 100vh;
+  background: #000000;
+  color: #f4f6fb;
+  padding: 28px 24px 40px;
+}
+
+.noise-monitor-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  max-width: 960px;
+  margin: 0 auto 20px;
+}
+
+.noise-monitor-header h1 {
+  margin: 0 0 6px;
+  font-size: 1.8rem;
+}
+
+.noise-monitor-header p {
+  margin: 0;
+  color: #9aa3b8;
+}
+
+.noise-monitor-header a {
+  color: #8eb4ff;
+  text-decoration: none;
+  font-weight: 650;
+}
+
+.noise-monitor-status {
+  max-width: 960px;
+  margin: 0 auto 18px;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: #c5cbe0;
+  font-size: 0.95rem;
+}
+
+.noise-monitor-error {
+  max-width: 960px;
+  margin: 0 auto 16px;
+  background: #3a1d28;
+  color: #ffb4c0;
+  padding: 12px;
+  border-radius: 10px;
+}
+
+.noise-scope {
+  max-width: 960px;
+  margin: 0 auto 18px;
+  background: #0b0d14;
+  border: 1px solid #2a3148;
+  border-radius: 16px;
+  padding: 16px;
+}
+
+.noise-scope-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.noise-scope-head h2 {
+  margin: 0;
+  font-size: 0.95rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #c5cbe0;
+}
+
+.noise-scope-head span {
+  color: #9aa3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.noise-scope canvas {
+  display: block;
+  width: 100%;
+  height: 160px;
+  border-radius: 10px;
+}
+
+@media (max-width: 768px) {
+  .noise-monitor-header,
+  .noise-monitor-status {
+    flex-direction: column;
+  }
+
+  .noise-scope canvas {
+    height: 130px;
+  }
+}

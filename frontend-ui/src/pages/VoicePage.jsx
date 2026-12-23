@@ -129,9 +129,14 @@ export default function VoicePage() {
     <div className="voice-page authenticated">
       <header className="page-header">
         <h1>🎤 Voice Assistant</h1>
-        <button onClick={handleLogout} className="btn-logout">
-          Logout
-        </button>
+        <div className="page-header-actions">
+          <a className="btn-monitor" href="/noise" target="_blank" rel="noreferrer">
+            Noise monitor
+          </a>
+          <button onClick={handleLogout} className="btn-logout">
+            Logout
+          </button>
+        </div>
       </header>
 
       <main className="page-content">

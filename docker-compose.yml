@@ -131,9 +131,11 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
       BACKEND_URL: http://backend:8000
+      VOXLOCK_THREADS: ${VOXLOCK_THREADS:-2}
       SARVAM_API_KEY: ${SARVAM_API_KEY}
     volumes:
       - ./livekit-agent/agent.py:/app/agent.py:ro
+      - ./livekit-agent/deepfilter.py:/app/deepfilter.py:ro
     command: >
       sh -c "getent hosts livekit >/dev/null 2>&1 || echo '127.0.0.1 livekit' >> /etc/hosts;
       exec python agent.py start"

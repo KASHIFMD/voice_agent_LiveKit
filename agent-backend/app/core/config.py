@@ -19,6 +19,8 @@ class Settings:
     # Service URLs
     LIVEKIT_API_KEY: str = os.getenv("LIVEKIT_API_KEY", "devkey")
     LIVEKIT_API_SECRET: str = os.getenv("LIVEKIT_API_SECRET", "secret")
+    # Address this backend uses to talk to LiveKit. The browser uses LIVEKIT_PUBLIC_URL.
+    LIVEKIT_URL: str = os.getenv("LIVEKIT_URL", "http://livekit:7880")
     # Address the browser uses. The worker uses the Docker hostname instead.
     LIVEKIT_PUBLIC_URL: str = os.getenv("LIVEKIT_PUBLIC_URL", "ws://localhost:7880")
     # HTTPS page is served by nginx on this host port. LiveKit signaling is proxied there as wss.

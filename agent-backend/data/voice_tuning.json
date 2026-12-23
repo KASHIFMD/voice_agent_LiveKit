@@ -5,8 +5,8 @@
       "language": "en-IN",
       "stream_type": "fast",
       "mode": "transcribe",
-      "use_custom_vad": false,
-      "vad_sot_threshold": 0.5,
+      "use_custom_vad": true,
+      "vad_sot_threshold": 0.6,
       "vad_min_speech_ms": 200,
       "vad_min_silence_ms": 500,
       "vad_prefix_padding_ms": 200,
@@ -15,7 +15,7 @@
     },
     "tts": {
       "model": "bulbul:v3",
-      "speaker": "ritu",
+      "speaker": "shubh",
       "language": "en-IN",
       "pace": 1.0,
       "temperature": 0.6,
@@ -83,5 +83,5 @@
       "timeout_seconds": 30.0
     }
   },
-  "updated_at": "2026-12-21T10:55:26.668943+00:00"
+  "updated_at": "2026-12-22T13:48:24.719182+00:00"
 }

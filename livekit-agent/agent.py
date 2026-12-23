@@ -4,6 +4,7 @@ Sarvam streaming speech-to-text and Bulbul text-to-speech run here.
 The reply text still comes from the existing agent backend.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -13,10 +14,14 @@ from livekit.agents import (
     Agent,
     AgentSession,
     JobContext,
+    JobProcess,
     WorkerOptions,
     cli,
+    room_io,
 )
 from livekit.plugins import sarvam
+
+from deepfilter import DeepFilterProcessor, normalize_mode, prewarm_deepfilter, scope_points
 
 logger = logging.getLogger("voice-agent")
 
@@ -177,9 +182,68 @@ async def entrypoint(ctx: JobContext):
     user_token = meta.get("user_token")
     session_id = meta.get("session_id")
     mode = meta.get("mode") if meta.get("mode") in ("voice", "autosuggest") else "voice"
+    noise_mode = normalize_mode(
+        meta.get("noise_cancellation_mode"), meta.get("noise_cancellation")
+    )
+    user_id = meta.get("user_id")
     if not user_token or not session_id:
         logger.error("Missing session metadata; the room will not get a reply")
         return
+
+    processor = DeepFilterProcessor(
+        model=ctx.proc.userdata.get("df_model"),
+        vox_model=ctx.proc.userdata.get("vox_model"),
+        mode=noise_mode,
+    )
+    logger.info("Noise mode %s", processor.mode)
+
+    def _on_data(packet) -> None:
+        topic = getattr(packet, "topic", None)
+        try:
+            payload = json.loads(packet.data.decode("utf-8"))
+        except Exception:
+            return
+        if not isinstance(payload, dict):
+            return
+        if topic not in (None, "", "noise_cancellation"):
+            return
+        if payload.get("type") != "noise_cancellation":
+            return
+        processor.mode = normalize_mode(payload.get("mode"), payload.get("enabled"))
+        logger.info("Noise mode %s", processor.mode)
+
+    ctx.room.on("data_received", _on_data)
+
+    async def _publish_scope() -> None:
+        while ctx.room.isconnected():
+            drained = processor.drain_scope()
+            if drained is not None:
+                before, after, scope_mode = drained
+                try:
+                    await ctx.room.local_participant.publish_data(
+                        json.dumps(
+                            {
+                                "type": "noise_scope",
+                                "mode": scope_mode,
+                                "enabled": scope_mode != "off",
+                                "voxlock_locked": processor.vox_locked,
+                                "before": scope_points(before),
+                                "after": scope_points(after),
+                            }
+                        ),
+                        reliable=False,
+                        topic="noise_scope",
+                    )
+                except Exception:
+                    logger.exception("Could not publish the noise monitor signal")
+            await asyncio.sleep(0.05)
+
+    scope_task = asyncio.create_task(_publish_scope())
+
+    async def _stop_scope(_reason: str = "") -> None:
+        scope_task.cancel()
+
+    ctx.add_shutdown_callback(_stop_scope)
 
     profiles = await _load_tuning()
     tuning = profiles.get(mode) if isinstance(profiles.get(mode), dict) else profiles
@@ -270,6 +334,14 @@ async def entrypoint(ctx: JobContext):
 
     session.on("user_input_transcribed", _on_user_transcribed)
     session.on("speech_created", _on_speech_created)
+    room_options_kwargs = {
+        "audio_input": room_io.AudioInputOptions(
+            noise_cancellation=processor,
+            auto_gain_control=True,
+        )
+    }
+    if isinstance(user_id, str) and user_id:
+        room_options_kwargs["participant_identity"] = user_id
     await session.start(
         agent=BackendVoiceAgent(
             user_token=user_token,
@@ -278,14 +350,20 @@ async def entrypoint(ctx: JobContext):
             room=ctx.room,
         ),
         room=ctx.room,
+        room_options=room_io.RoomOptions(**room_options_kwargs),
     )
     _log_step("Step 3. The worker joins successfully completed")
+
+
+def prewarm(proc: JobProcess) -> None:
+    prewarm_deepfilter(proc)
 
 
 if __name__ == "__main__":
     cli.run_app(
         WorkerOptions(
             entrypoint_fnc=entrypoint,
+            prewarm_fnc=prewarm,
             agent_name="voice",
         )
     )
